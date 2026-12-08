@@ -1,0 +1,125 @@
+name: Endor Labs Scan All
+
+# Full demo scan. Run it from the Actions tab.
+# The lighter "Endor Labs Scan" workflow covers dependencies, secrets, and
+# GitHub Actions on every pull request and push. This workflow adds SAST,
+# CI tool discovery, a container scan, and artifact signing.
+#
+# Uses the ENDOR_NAMESPACE repository variable and keyless authentication.
+# Container scan and signing run on a manual run. Pull requests get the
+# source scan with review comments.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: endor-labs-all-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: Scan source
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      security-events: write
+      actions: read
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Check Endor Labs namespace
+        env:
+          ENDOR_NAMESPACE: ${{ vars.ENDOR_NAMESPACE }}
+        run: |
+          if [ -z "$ENDOR_NAMESPACE" ]; then
+            echo "::error::Set the ENDOR_NAMESPACE repository variable to your Endor Labs namespace."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Build
+        run: mvn -B -DskipTests clean package
+
+      - name: Endor Labs source scan
+        uses: endorlabs/github-action@f46ffb04c928a9c9c356f9627bd60b710ed0963e # v1.1.13
+        env:
+          ENDOR_SCAN_SEMGREP_PROGRAM: opengrep
+        with:
+          namespace: ${{ vars.ENDOR_NAMESPACE }}
+          scan_dependencies: true
+          scan_secrets: true
+          scan_sast: true
+          scan_tools: true
+          scan_github_actions: true
+          pr: ${{ github.event_name == 'pull_request' }}
+          pr_incremental: ${{ github.event_name == 'pull_request' }}
+          enable_pr_comments: ${{ github.event_name == 'pull_request' }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          scan_summary_output_type: table
+          sarif_file: findings.sarif
+          tags: demo
+
+      - name: Upload findings to GitHub
+        if: always() && hashFiles('findings.sarif') != ''
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: findings.sarif
+
+  container:
+    name: Scan container and sign
+    needs: scan
+    if: always() && github.event_name == 'workflow_dispatch' && needs.scan.result != 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check Endor Labs namespace
+        env:
+          ENDOR_NAMESPACE: ${{ vars.ENDOR_NAMESPACE }}
+        run: |
+          if [ -z "$ENDOR_NAMESPACE" ]; then
+            echo "::error::Set the ENDOR_NAMESPACE repository variable to your Endor Labs namespace."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build container
+        run: docker build --tag endor-java-webapp-demo:demo .
+
+      - name: Endor Labs container scan
+        uses: endorlabs/github-action@f46ffb04c928a9c9c356f9627bd60b710ed0963e # v1.1.13
+        with:
+          namespace: ${{ vars.ENDOR_NAMESPACE }}
+          scan_dependencies: false
+          scan_container: true
+          image: endor-java-webapp-demo:demo
+          project_name: endor-java-webapp-demo
+          as_ref: true
+          pr: false
+
+      - name: Image digest
+        id: digest
+        run: |
+          image_id="$(docker inspect --format '{{.Id}}' endor-java-webapp-demo:demo)"
+          echo "artifact=endor-java-webapp-demo@${image_id}" >> "$GITHUB_OUTPUT"
+
+      - name: Sign image with Endor Labs
+        uses: endorlabs/github-action/sign@f46ffb04c928a9c9c356f9627bd60b710ed0963e # v1.1.13
+        with:
+          namespace: ${{ vars.ENDOR_NAMESPACE }}
+          artifact_name: ${{ steps.digest.outputs.artifact }}
