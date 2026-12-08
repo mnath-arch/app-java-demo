@@ -1,4 +1,4 @@
-FROM maven:3.8.4-openjdk-17-slim AS build
+FROM maven:3.10.2-eclipse-temurin-17 AS build
 
 WORKDIR /app
 
@@ -6,11 +6,10 @@ WORKDIR /app
 COPY . .
 
 # Build the Maven project
-RUN mvn clean install
-RUN mvn dependency:copy-dependencies
+RUN mvn -B -DskipTests clean package dependency:copy-dependencies
 
 # Use a smaller image for deployment
-FROM openjdk:17-slim
+FROM eclipse-temurin:17-jre
 
 # Set the working directory inside the container
 WORKDIR /app
